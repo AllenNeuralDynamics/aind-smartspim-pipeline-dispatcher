@@ -709,3 +709,39 @@ class TestHandleSplitChannelsLocal:
                 cloud_mode=True,
             )
         mock_list.assert_called_once()
+
+
+def test_local_copy_dereferences_nextflow_symlinks(dispatch_inputs_real, tmp_path):
+    """
+    Nextflow stages collected inputs as symlinks into the upstream work dir.
+    The published flatfield and stitching folders must hold real files, not
+    links that break when the work dir is purged.
+    """
+    work = tmp_path / "work"
+    (work / "flatfield_estimation" / "Ex_561_Em_600" / "side_0").mkdir(parents=True)
+    (work / "estimated_flat_laser_Ex_561_Em_600_side_0.tif").write_bytes(b"tif")
+    (work / "flatfield_estimation" / "Ex_561_Em_600" / "side_0" / "sidecar.json").write_text("{}")
+    (work / "stitch_xml.xml").write_text("<xml/>")
+
+    flatfield = dispatch_inputs_real["flatfield_folder"]
+    for name in ["estimated_flat_laser_Ex_561_Em_600_side_0.tif", "flatfield_estimation"]:
+        (flatfield / name).symlink_to(work / name)
+    (dispatch_inputs_real["stitch_folder"] / "stitch_xml.xml").symlink_to(work / "stitch_xml.xml")
+
+    copy_intermediate_data(**dispatch_inputs_real, cloud_mode=False)
+
+    meta = tmp_path / "dest" / "image_tile_fusing" / "metadata"
+    published = [
+        meta / "flatfield_correction" / "estimated_flat_laser_Ex_561_Em_600_side_0.tif",
+        meta / "flatfield_correction" / "flatfield_estimation",
+        meta
+        / "flatfield_correction"
+        / "flatfield_estimation"
+        / "Ex_561_Em_600"
+        / "side_0"
+        / "sidecar.json",
+        meta / "stitching" / "stitch_xml.xml",
+    ]
+    for path in published:
+        assert path.exists(), path
+        assert not path.is_symlink(), f"{path} was published as a symlink"

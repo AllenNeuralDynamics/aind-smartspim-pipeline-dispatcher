@@ -427,7 +427,7 @@ def copy_intermediate_data(
         dest_ff = f"{dest_metadata_path}/flatfield_correction"
         utils.create_folder(dest_ff)
         utils.run_s3_transfer(
-            f"cp -r {flatfield_folder}/. {dest_ff}/",
+            f"cp -rL {flatfield_folder}/. {dest_ff}/",
             logger,
             f"flatfield correction -> {dest_ff}",
         )
@@ -436,7 +436,7 @@ def copy_intermediate_data(
             dest = f"{dest_zarr_path}/{fused_zarr.name}"
             utils.create_folder(dest)
             utils.run_s3_transfer(
-                f"cp -r {fused_zarr}/. {dest}/",
+                f"cp -rL {fused_zarr}/. {dest}/",
                 logger,
                 f"fused OMEZarr {fused_zarr.name} -> {dest}",
                 extra={"channel": fused_zarr.stem},
@@ -454,7 +454,7 @@ def copy_intermediate_data(
         dest_stitch = f"{dest_metadata_path}/stitching"
         utils.create_folder(dest_stitch)
         utils.run_s3_transfer(
-            f"cp -r {stitch_folder}/. {dest_stitch}/",
+            f"cp -rL {stitch_folder}/. {dest_stitch}/",
             logger,
             f"stitching metadata -> {dest_stitch}",
         )
