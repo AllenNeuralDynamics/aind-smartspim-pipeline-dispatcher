@@ -216,7 +216,7 @@ def copy_postprocessed_data(
     else:
         utils.create_folder(s3_path)
         utils.run_s3_transfer(
-            f"cp -r {output_dispatch_metadata}/. {s3_path}/",
+            f"cp -rL {output_dispatch_metadata}/. {s3_path}/",
             logger,
             f"postprocess metadata -> {s3_path}",
         )
@@ -262,7 +262,7 @@ def copy_postprocessed_data(
 
         utils.create_folder(fusion_s3_output)
         utils.run_s3_transfer(
-            f"cp -r {post_fuse_folder}/. {fusion_s3_output}/",
+            f"cp -rL {post_fuse_folder}/. {fusion_s3_output}/",
             logger,
             f"post-fusion data -> {fusion_s3_output}",
         )
