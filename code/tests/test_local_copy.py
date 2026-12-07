@@ -711,37 +711,119 @@ class TestHandleSplitChannelsLocal:
         mock_list.assert_called_once()
 
 
-def test_local_copy_dereferences_nextflow_symlinks(dispatch_inputs_real, tmp_path):
+# ── Nextflow symlinked inputs (local mode) ────────────────────────────────────
+#
+# Nextflow stages collected inputs as symlinks into the upstream task work
+# dir. The local copies must publish real files, not links that break when
+# the work dir is purged. GNU cp -r copies symlinks as symlinks; macOS cp -r
+# follows them, so the filesystem tests only catch a regression on Linux and
+# the command tests check for the -L flag on every platform.
+
+
+def _symlink_into_work(work, folder, relative_paths):
     """
-    Nextflow stages collected inputs as symlinks into the upstream work dir.
-    The published flatfield and stitching folders must hold real files, not
-    links that break when the work dir is purged.
+    Moves each path of folder into work and leaves a symlink in its place,
+    as Nextflow stages task inputs.
     """
-    work = tmp_path / "work"
-    (work / "flatfield_estimation" / "Ex_561_Em_600" / "side_0").mkdir(parents=True)
-    (work / "estimated_flat_laser_Ex_561_Em_600_side_0.tif").write_bytes(b"tif")
-    (work / "flatfield_estimation" / "Ex_561_Em_600" / "side_0" / "sidecar.json").write_text("{}")
-    (work / "stitch_xml.xml").write_text("<xml/>")
+    for relative in relative_paths:
+        staged = folder / relative
+        target = work / folder.name / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staged.rename(target)
+        staged.symlink_to(target)
 
-    flatfield = dispatch_inputs_real["flatfield_folder"]
-    for name in ["estimated_flat_laser_Ex_561_Em_600_side_0.tif", "flatfield_estimation"]:
-        (flatfield / name).symlink_to(work / name)
-    (dispatch_inputs_real["stitch_folder"] / "stitch_xml.xml").symlink_to(work / "stitch_xml.xml")
 
-    copy_intermediate_data(**dispatch_inputs_real, cloud_mode=False)
-
-    meta = tmp_path / "dest" / "image_tile_fusing" / "metadata"
-    published = [
-        meta / "flatfield_correction" / "estimated_flat_laser_Ex_561_Em_600_side_0.tif",
-        meta / "flatfield_correction" / "flatfield_estimation",
-        meta
-        / "flatfield_correction"
-        / "flatfield_estimation"
-        / "Ex_561_Em_600"
-        / "side_0"
-        / "sidecar.json",
-        meta / "stitching" / "stitch_xml.xml",
-    ]
-    for path in published:
+def _assert_real_files(paths):
+    """Asserts every path exists and is not a symlink"""
+    for path in paths:
         assert path.exists(), path
         assert not path.is_symlink(), f"{path} was published as a symlink"
+
+
+def _recursive_local_copies(issued):
+    """Local recursive cp commands"""
+    return [c for c in issued if c.startswith("cp -r")]
+
+
+class TestLocalCopyDereferencesSymlinks:
+    def test_dispatch_publishes_real_files(self, dispatch_inputs_real, tmp_path):
+        """Flatfield, stitching and fused zarr copies of copy_intermediate_data"""
+        flatfield = dispatch_inputs_real["flatfield_folder"]
+        (flatfield / "flatfield_estimation" / "Ex_561_Em_600" / "side_0").mkdir(parents=True)
+        (flatfield / "estimated_flat_laser_Ex_561_Em_600_side_0.tif").write_bytes(b"tif")
+        (
+            flatfield / "flatfield_estimation" / "Ex_561_Em_600" / "side_0" / "sidecar.json"
+        ).write_text("{}")
+
+        work = tmp_path / "work"
+        _symlink_into_work(
+            work,
+            flatfield,
+            ["estimated_flat_laser_Ex_561_Em_600_side_0.tif", "flatfield_estimation", "metadata"],
+        )
+        _symlink_into_work(work, dispatch_inputs_real["stitch_folder"], ["stitch_params.json"])
+        _symlink_into_work(
+            work, dispatch_inputs_real["fuse_folder"] / "Ex_561_Em_600.zarr", ["chunk.bin"]
+        )
+
+        copy_intermediate_data(**dispatch_inputs_real, cloud_mode=False)
+
+        dest = tmp_path / "dest" / "image_tile_fusing"
+        flatfield_dest = dest / "metadata" / "flatfield_correction"
+        _assert_real_files(
+            [
+                flatfield_dest / "estimated_flat_laser_Ex_561_Em_600_side_0.tif",
+                flatfield_dest / "metadata",
+                flatfield_dest / "flatfield_estimation",
+                flatfield_dest
+                / "flatfield_estimation"
+                / "Ex_561_Em_600"
+                / "side_0"
+                / "sidecar.json",
+                dest / "metadata" / "stitching" / "stitch_params.json",
+                dest / "OMEZarr" / "Ex_561_Em_600.zarr" / "chunk.bin",
+            ]
+        )
+
+    def test_postprocess_publishes_real_files(self, postprocess_inputs_real, tmp_path):
+        """Metadata and post-fusion copies of copy_postprocessed_data"""
+        work = tmp_path / "work"
+        _symlink_into_work(
+            work, postprocess_inputs_real["output_dispatch_metadata"], ["data_description.json"]
+        )
+        fuse = postprocess_inputs_real["post_fuse_folder"]
+        (fuse / "metadata" / "flatfield_correction").mkdir(parents=True)
+        (fuse / "metadata" / "flatfield_correction" / "laser_tiles.json").write_text("{}")
+        _symlink_into_work(work, fuse, ["fuse_data.bin", "metadata"])
+
+        copy_postprocessed_data(**postprocess_inputs_real, cloud_mode=False)
+
+        dest = tmp_path / "dest"
+        _assert_real_files(
+            [
+                dest / "data_description.json",
+                dest / "image_tile_fusing" / "fuse_data.bin",
+                dest / "image_tile_fusing" / "metadata",
+                dest
+                / "image_tile_fusing"
+                / "metadata"
+                / "flatfield_correction"
+                / "laser_tiles.json",
+            ]
+        )
+
+    def test_dispatch_recursive_copies_dereference(self, dispatch_inputs):
+        """Every local recursive cp of copy_intermediate_data uses -L"""
+        issued = TestCopyIntermediateDataLocal()._run(dispatch_inputs)
+        copies = _recursive_local_copies(issued)
+        # flatfield, one per fused zarr, stitching
+        assert len(copies) >= 3, issued
+        assert all(c.startswith("cp -rL ") for c in copies), copies
+
+    def test_postprocess_recursive_copies_dereference(self, postprocess_inputs):
+        """Every local recursive cp of copy_postprocessed_data uses -L"""
+        issued = TestCopyPostprocessedDataLocal()._run(postprocess_inputs)
+        copies = _recursive_local_copies(issued)
+        # dispatch metadata, post-fusion folder
+        assert len(copies) == 2, issued
+        assert all(c.startswith("cp -rL ") for c in copies), copies
